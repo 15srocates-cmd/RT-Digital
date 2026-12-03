@@ -1,0 +1,613 @@
+// RT Digital — draft schema Prisma
+// Provider: PostgreSQL
+// Dokumen acuan: docs/DATA-MODEL.md
+//
+// Catatan:
+// - Constraint tambahan (partial unique index, CHECK) ada di docs/DATA-MODEL.md
+//   dan harus ditambahkan lewat migrasi SQL manual.
+// - NIK dan nomor KK adalah data pribadi. Masking dilakukan di application layer.
+// - statusHuni pada Rumah adalah cache yang dihitung ulang oleh service.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgType {
+  KOTA
+  KECAMATAN
+  KELURAHAN
+  RW
+  RT
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN_KOTA
+  KETUA_RW
+  OPERATOR_KELURAHAN
+  KETUA_RT
+  SEKRETARIS_RT
+  BENDAHARA_RT
+  WARGA
+}
+
+enum StatusHuni {
+  TETAP
+  SEMENTARA
+  KOSONG
+  CAMPURAN
+}
+
+enum JenisDomisili {
+  TETAP
+  SEMENTARA
+}
+
+enum StatusHunian {
+  AKTIF
+  SELESAI
+}
+
+enum StatusWilayah {
+  DALAM_WILAYAH
+  LUAR_WILAYAH
+  PERLU_VERIFIKASI
+}
+
+enum StatusData {
+  LENGKAP
+  SEBAGIAN
+}
+
+enum JenisKelamin {
+  L
+  P
+}
+
+enum ObjekIuran {
+  RUMAH
+  KK
+  JIWA
+  SUKARELA
+}
+
+enum MetodeHitung {
+  TETAP
+  PER_OBJEK
+  PERSENTASE
+  MANUAL
+}
+
+enum DasarPersentase {
+  TAGIHAN_DITETAPKAN
+  PEMBAYARAN_DITERIMA
+  TOTAL_PENERIMAAN
+  JENIS_TERTENTU
+}
+
+enum PeriodeIuran {
+  BULANAN
+  TRIWULAN
+  TAHUNAN
+  INSIDENTAL
+}
+
+enum StatusTagihan {
+  DRAFT
+  TERBIT
+  SEBAGIAN
+  LUNAS
+  BATAL
+}
+
+enum MetodePembayaran {
+  TUNAI
+  TRANSFER
+  QRIS
+}
+
+enum JenisKas {
+  MASUK
+  KELUAR
+}
+
+enum MetodeKontribusi {
+  TETAP
+  PERSENTASE
+}
+
+enum StatusSetoran {
+  DRAFT
+  DIKIRIM
+  TERVERIFIKASI
+}
+
+enum JenisImport {
+  RUMAH
+  KK
+}
+
+enum StatusImport {
+  DRAFT
+  VALIDASI
+  SIAP_KOMIT
+  SELESAI
+  GAGAL
+}
+
+enum StatusBarisImport {
+  VALID
+  TIDAK_VALID
+  DIKOMIT
+}
+
+enum KategoriBerita {
+  PENGUMUMAN
+  KEGIATAN
+  KEAMANAN
+  UMUM
+}
+
+enum StatusBerita {
+  DRAFT
+  TERBIT
+  ARSIP
+}
+
+enum JenisLayanan {
+  SURAT_PENGANTAR
+  KETERANGAN_DOMISILI
+  PENGADUAN
+  LAINNYA
+}
+
+enum StatusLayanan {
+  MENUNGGU
+  DIPROSES
+  SELESAI
+  DITOLAK
+}
+
+model OrgUnit {
+  id        String   @id @default(cuid())
+  type      OrgType
+  parentId  String?
+  parent    OrgUnit? @relation("OrgTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  OrgUnit[] @relation("OrgTree")
+  kode      String
+  nama      String
+  path      String
+  alamat    String?
+  aktif     Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userRoles       UserRole[]
+  keluarga        Keluarga[]
+  rumah           Rumah[]
+  jenisIuran      JenisIuran[]
+  kasTransaksi    KasTransaksi[]
+  importBatch     ImportBatch[]
+  auditLog        AuditLog[]
+  berita          Berita[]
+  layanan         PermohonanLayanan[]
+  aturanDari      AturanKontribusi[] @relation("KontribusiDari")
+  aturanKe        AturanKontribusi[] @relation("KontribusiKe")
+
+  @@unique([parentId, kode])
+  @@index([path])
+}
+
+model User {
+  id           String    @id @default(cuid())
+  nama         String
+  email        String?   @unique
+  noHp         String?   @unique
+  passwordHash String
+  keluargaId   String?
+  keluarga     Keluarga? @relation("UserKeluarga", fields: [keluargaId], references: [id], onDelete: SetNull)
+  aktif        Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  roles                     UserRole[]
+  pembayaranDiterima        Pembayaran[]       @relation("PembayaranDiterima")
+  pengecualianDisetujui     PengecualianIuran[] @relation("PengecualianDisetujui")
+  importDibuat              ImportBatch[]       @relation("ImportDibuat")
+  beritaDitulis             Berita[]            @relation("BeritaPenulis")
+  layananDiajukan           PermohonanLayanan[] @relation("LayananPemohon")
+  layananDiproses           PermohonanLayanan[] @relation("LayananDiprosesOleh")
+  auditLogs                 AuditLog[]
+
+  @@index([keluargaId])
+}
+
+model UserRole {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orgUnitId String
+  orgUnit   OrgUnit  @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+  role      Role
+  mulai     DateTime @default(now())
+  selesai   DateTime?
+  aktif     Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, orgUnitId, role])
+  @@index([orgUnitId, role])
+}
+
+model Rumah {
+  id             String     @id @default(cuid())
+  orgUnitId      String
+  orgUnit        OrgUnit    @relation(fields: [orgUnitId], references: [id], onDelete: Restrict)
+  kode           String
+  alamat         String
+  jalan          String?
+  nomor          String?
+  statusHuni     StatusHuni @default(KOSONG)
+  pemilikNama    String?
+  pemilikKontak  String?
+  pemilikWargaId String?
+  pemilikWarga   Warga?     @relation("PemilikRumah", fields: [pemilikWargaId], references: [id], onDelete: SetNull)
+  catatan        String?
+  aktif          Boolean    @default(true)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  hunian         Hunian[]
+  nilaiIuran     NilaiIuranObjek[]
+  pengecualian   PengecualianIuran[]
+  tagihan        Tagihan[]
+  pembayaran     Pembayaran[]
+
+  @@unique([orgUnitId, kode])
+  @@index([statusHuni])
+}
+
+model Keluarga {
+  id                   String        @id @default(cuid())
+  orgUnitId            String?
+  orgUnit              OrgUnit?      @relation(fields: [orgUnitId], references: [id], onDelete: SetNull)
+  noKK                 String?       @unique
+  namaKepalaKeluarga   String?
+  alamatKK             String?
+  rtAsal               String?
+  rwAsal               String?
+  kelurahanAsal        String?
+  statusWilayah        StatusWilayah @default(PERLU_VERIFIKASI)
+  statusData           StatusData    @default(SEBAGIAN)
+  catatan              String?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  anggota       Warga[]
+  users         User[]             @relation("UserKeluarga")
+  hunian        Hunian[]
+  nilaiIuran    NilaiIuranObjek[]
+  pengecualian  PengecualianIuran[]
+  tagihan       Tagihan[]
+  pembayaran    Pembayaran[]
+
+  @@index([orgUnitId])
+  @@index([statusWilayah])
+}
+
+model Warga {
+  id                 String        @id @default(cuid())
+  keluargaId         String
+  keluarga           Keluarga      @relation(fields: [keluargaId], references: [id], onDelete: Cascade)
+  nik                String?       @unique
+  nama               String
+  jenisKelamin       JenisKelamin?
+  tempatLahir        String?
+  tanggalLahir       DateTime?
+  agama              String?
+  pendidikan         String?
+  pekerjaan          String?
+  kewarganegaraan    String        @default("WNI")
+  hubunganKeluarga   String?
+  tempatAsal         String?
+  noHp               String?
+  statusData         StatusData    @default(SEBAGIAN)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  pemilikRumah       Rumah[]       @relation("PemilikRumah")
+
+  @@index([keluargaId])
+  @@index([nama])
+}
+
+model Hunian {
+  id             String         @id @default(cuid())
+  rumahId        String
+  rumah          Rumah          @relation(fields: [rumahId], references: [id], onDelete: Restrict)
+  keluargaId     String
+  keluarga       Keluarga       @relation(fields: [keluargaId], references: [id], onDelete: Restrict)
+  jenisDomisili  JenisDomisili
+  mulai          DateTime
+  selesai        DateTime?
+  status         StatusHunian   @default(AKTIF)
+  catatan        String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([rumahId, status])
+  @@index([keluargaId, status])
+}
+
+model JenisIuran {
+  id                 String           @id @default(cuid())
+  orgUnitId          String
+  orgUnit            OrgUnit          @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+  nama               String
+  objek              ObjekIuran
+  metodeHitung       MetodeHitung
+  nominalDefault     Int?
+  persentase         Decimal?         @db.Decimal(5, 2)
+  dasarPersentase    DasarPersentase?
+  jenisDasarId       String?
+  jenisDasar         JenisIuran?      @relation("DasarIuran", fields: [jenisDasarId], references: [id], onDelete: SetNull)
+  turunan            JenisIuran[]     @relation("DasarIuran")
+  periode            PeriodeIuran
+  aktifDari          DateTime
+  aktifSampai        DateTime?
+  catatan            String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  nilaiObjek         NilaiIuranObjek[]
+  pengecualian       PengecualianIuran[]
+  tagihan            Tagihan[]
+  aturanKontribusi   AturanKontribusi[]
+
+  @@unique([orgUnitId, nama, aktifDari])
+  @@index([orgUnitId, aktifDari])
+}
+
+model NilaiIuranObjek {
+  id           String     @id @default(cuid())
+  jenisIuranId String
+  jenisIuran   JenisIuran @relation(fields: [jenisIuranId], references: [id], onDelete: Cascade)
+  rumahId      String?
+  rumah        Rumah?     @relation(fields: [rumahId], references: [id], onDelete: Cascade)
+  keluargaId   String?
+  keluarga     Keluarga?  @relation(fields: [keluargaId], references: [id], onDelete: Cascade)
+  nominal      Int
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@index([jenisIuranId])
+  @@index([rumahId])
+  @@index([keluargaId])
+}
+
+model PengecualianIuran {
+  id               String      @id @default(cuid())
+  jenisIuranId     String
+  jenisIuran       JenisIuran  @relation(fields: [jenisIuranId], references: [id], onDelete: Cascade)
+  rumahId          String?
+  rumah            Rumah?      @relation(fields: [rumahId], references: [id], onDelete: Cascade)
+  keluargaId       String?
+  keluarga         Keluarga?   @relation(fields: [keluargaId], references: [id], onDelete: Cascade)
+  alasan           String
+  mulai            DateTime
+  selesai          DateTime?
+  disetujuiOlehId  String?
+  disetujuiOleh    User?       @relation("PengecualianDisetujui", fields: [disetujuiOlehId], references: [id], onDelete: SetNull)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  @@index([jenisIuranId, mulai, selesai])
+}
+
+model Tagihan {
+  id             String         @id @default(cuid())
+  jenisIuranId   String
+  jenisIuran     JenisIuran     @relation(fields: [jenisIuranId], references: [id], onDelete: Restrict)
+  periode        String
+  objekKey       String
+  rumahId        String?
+  rumah          Rumah?         @relation(fields: [rumahId], references: [id], onDelete: SetNull)
+  keluargaId     String?
+  keluarga       Keluarga?      @relation(fields: [keluargaId], references: [id], onDelete: SetNull)
+  nominal        Int
+  status         StatusTagihan  @default(DRAFT)
+  jatuhTempo     DateTime?
+  aturanSnapshot Json?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  alokasi        AlokasiPembayaran[]
+
+  @@unique([jenisIuranId, periode, objekKey])
+  @@index([status, jatuhTempo])
+  @@index([rumahId, periode])
+  @@index([keluargaId, periode])
+}
+
+model Pembayaran {
+  id              String             @id @default(cuid())
+  rumahId         String?
+  rumah           Rumah?             @relation(fields: [rumahId], references: [id], onDelete: SetNull)
+  keluargaId      String?
+  keluarga        Keluarga?          @relation(fields: [keluargaId], references: [id], onDelete: SetNull)
+  tanggal         DateTime
+  total           Int
+  metode          MetodePembayaran
+  buktiUrl        String?
+  diterimaOlehId  String?
+  diterimaOleh    User?              @relation("PembayaranDiterima", fields: [diterimaOlehId], references: [id], onDelete: SetNull)
+  catatan         String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  alokasi         AlokasiPembayaran[]
+
+  @@index([tanggal])
+}
+
+model AlokasiPembayaran {
+  id            String     @id @default(cuid())
+  pembayaranId  String
+  pembayaran    Pembayaran @relation(fields: [pembayaranId], references: [id], onDelete: Cascade)
+  tagihanId     String
+  tagihan       Tagihan    @relation(fields: [tagihanId], references: [id], onDelete: Restrict)
+  nominal       Int
+  createdAt     DateTime   @default(now())
+
+  @@unique([pembayaranId, tagihanId])
+  @@index([tagihanId])
+}
+
+model KasTransaksi {
+  id          String   @id @default(cuid())
+  orgUnitId   String
+  orgUnit     OrgUnit  @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+  tanggal     DateTime
+  jenis       JenisKas
+  kategori    String
+  nominal     Int
+  deskripsi   String
+  referensi   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([orgUnitId, tanggal])
+}
+
+model AturanKontribusi {
+  id               String            @id @default(cuid())
+  dariOrgUnitId    String
+  dariOrgUnit      OrgUnit           @relation("KontribusiDari", fields: [dariOrgUnitId], references: [id], onDelete: Cascade)
+  keOrgUnitId      String
+  keOrgUnit        OrgUnit           @relation("KontribusiKe", fields: [keOrgUnitId], references: [id], onDelete: Cascade)
+  jenisIuranId     String?
+  jenisIuran       JenisIuran?       @relation(fields: [jenisIuranId], references: [id], onDelete: SetNull)
+  metode           MetodeKontribusi
+  nilai            Decimal           @db.Decimal(12, 2)
+  dasarPersentase  DasarPersentase?
+  periodeMulai     DateTime
+  periodeSelesai   DateTime?
+  aktif            Boolean           @default(true)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  setoran          Setoran[]
+
+  @@index([dariOrgUnitId, keOrgUnitId, periodeMulai])
+}
+
+model Setoran {
+  id                   String           @id @default(cuid())
+  aturanKontribusiId   String
+  aturanKontribusi     AturanKontribusi @relation(fields: [aturanKontribusiId], references: [id], onDelete: Cascade)
+  periode              String
+  nominal              Int
+  tanggal              DateTime?
+  buktiUrl             String?
+  status               StatusSetoran    @default(DRAFT)
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  @@unique([aturanKontribusiId, periode])
+}
+
+model ImportBatch {
+  id              String       @id @default(cuid())
+  orgUnitId       String
+  orgUnit         OrgUnit      @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+  jenis           JenisImport
+  namaFile        String
+  status          StatusImport @default(DRAFT)
+  totalBaris      Int          @default(0)
+  berhasil        Int          @default(0)
+  gagal           Int          @default(0)
+  dibuatOlehId    String?
+  dibuatOleh      User?        @relation("ImportDibuat", fields: [dibuatOlehId], references: [id], onDelete: SetNull)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  baris           ImportRow[]
+
+  @@index([orgUnitId, createdAt])
+}
+
+model ImportRow {
+  id           String             @id @default(cuid())
+  batchId      String
+  batch        ImportBatch        @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  nomorBaris   Int
+  data         Json
+  status       StatusBarisImport  @default(VALID)
+  pesan        String?
+  targetId     String?
+  createdAt    DateTime           @default(now())
+
+  @@index([batchId, status])
+}
+
+model AuditLog {
+  id          String    @id @default(cuid())
+  actorId     String?
+  actor       User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  orgUnitId   String?
+  orgUnit     OrgUnit?  @relation(fields: [orgUnitId], references: [id], onDelete: SetNull)
+  aksi        String
+  entitas     String
+  entitasId   String?
+  sebelum     Json?
+  sesudah     Json?
+  ip          String?
+  createdAt   DateTime  @default(now())
+
+  @@index([orgUnitId, createdAt])
+  @@index([entitas, entitasId])
+}
+
+model Berita {
+  id              String         @id @default(cuid())
+  orgUnitId       String
+  orgUnit         OrgUnit        @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+  judul           String
+  ringkasan       String?
+  isi             String
+  kategori        KategoriBerita @default(PENGUMUMAN)
+  status          StatusBerita   @default(TERBIT)
+  dipublikasiPada DateTime?
+  penulisId       String?
+  penulis         User?          @relation("BeritaPenulis", fields: [penulisId], references: [id], onDelete: SetNull)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([orgUnitId, status, dipublikasiPada])
+}
+
+model PermohonanLayanan {
+  id              String        @id @default(cuid())
+  orgUnitId       String
+  orgUnit         OrgUnit       @relation(fields: [orgUnitId], references: [id], onDelete: Cascade)
+  pemohonId       String
+  pemohon         User          @relation("LayananPemohon", fields: [pemohonId], references: [id], onDelete: Cascade)
+  jenis           JenisLayanan
+  judul           String
+  keterangan      String
+  status          StatusLayanan @default(MENUNGGU)
+  catatanPengurus String?
+  diprosesOlehId  String?
+  diprosesOleh    User?         @relation("LayananDiprosesOleh", fields: [diprosesOlehId], references: [id], onDelete: SetNull)
+  diprosesPada    DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([orgUnitId, status, createdAt])
+  @@index([pemohonId, createdAt])
+}
